@@ -2,68 +2,81 @@
 
 namespace Wsmallnews\Pay\Livewire\Components;
 
-use Illuminate\Database\Eloquent\Model;
-use Wsmallnews\Pay\Support\Utils as PayUtils;
-use Wsmallnews\Support\Concerns\HasColumns;
+use BackedEnum;
+use Filament\Support\Icons\Heroicon;
+use Illuminate\Support\Arr;
+use Livewire\Attributes\Locked;
+use Wsmallnews\Pay\Facades\Pay;
+use Wsmallnews\Support\Livewire\Concerns\CanBeContained;
 
+/** The payment methods of one document as tiles; the host decides what a choice starts. */
 class PayMethods extends Base
 {
-    use HasColumns;
-
-    public ?Model $user;
+    use CanBeContained;
 
     /**
-     * 支付方式筛选（可选）：['wechat:scan', 'money:balance'] 形式的 channel:method 键列表；
-     * 空数组 = 展示配置里全部可用方式
+     * Tiles to show, as Pay::options() returns them.
+     *
+     * @var array<int, array<string, mixed>>
+     */
+    #[Locked]
+    public array $options = [];
+
+    /**
+     * "channel:method" values to keep; empty keeps them all.
      *
      * @var array<int, string>
      */
+    #[Locked]
     public array $only = [];
-
-    /**
-     * 支持的支付方式清单（配置驱动：sn-pay.channels 的 enabled + methods 白名单）
-     *
-     * @var array<int, array{channel: string, method: string, label: mixed, icon: mixed, method_label: string, value: string}>
-     */
-    public array $supportPayMethods = [];
 
     public ?string $current = null;
 
-    public string $type = 'choose';        // manager=管理;choose=选择
-
-    public function mount($columns = null, $only = [])
+    /**
+     * @param  array<int, array<string, mixed>>  $options
+     * @param  array<int, string>  $only
+     */
+    public function mount(array $options = [], array $only = [], ?string $current = null): void
     {
-        $this->columns($columns);
-        $this->only = (array) $only;
-
-        $this->supportPayMethods = array_values(array_filter(
-            PayUtils::getAvailableMethods(),
-            fn (array $method) => blank($this->only) || in_array($method['channel'] . ':' . $method['method'], $this->only)
-        ));
-
-        // 视图消费统一 value 键（channel:method 复合标识）
-        $this->supportPayMethods = array_map(function (array $method) {
-            $method['value'] = $method['channel'] . ':' . $method['method'];
-
-            return $method;
-        }, $this->supportPayMethods);
+        // Icons are looked up from the channel at render time: enums do not travel through the browser.
+        $this->options = array_map(fn (array $option) => Arr::except($option, ['icon']), $options);
+        $this->only = $only;
+        $this->current = $current;
     }
 
     /**
-     * 选中支付方式 → 通知宿主收银台（channel:method 复合标识）。
+     * The tiles that are shown.
      *
-     * 服务端方法派发（wire:click），不用视图内联 Alpine——SPA（wire:navigate）
-     * 经 morph 更新页面，内联脚本一律不执行（规则见 component-events.md）。
+     * @return array<int, array<string, mixed>>
      */
+    public function methods(): array
+    {
+        return array_values(array_filter(
+            $this->options,
+            fn (array $option) => $this->only === [] || in_array($option['value'], $this->only, true),
+        ));
+    }
+
+    public function icon(array $option): BackedEnum
+    {
+        return Pay::channel((string) ($option['channel'] ?? ''))->getIcon() ?? Heroicon::OutlinedCreditCard;
+    }
+
+    /** Hand the choice to the host: it owns the document and starts the payment. */
     public function choose(string $value): void
     {
-        [$channel, $method] = explode(':', $value) + [null, null];
+        $method = collect($this->methods())->first(fn (array $option) => $option['value'] === $value);
 
-        $this->dispatch('sn-pay-method-selected', channel: $channel, method: $method);
+        // Only a tile that is shown and usable can be chosen.
+        if ($method === null || ($method['unavailable'] ?? null) !== null) {
+            return;
+        }
+
+        $this->dispatch('sn-pay-method-selected', channel: $method['channel'], method: $method['method']);
     }
 
     public function render()
     {
-        return view('sn-pay::livewire.components.pay-methods', []);
+        return view('sn-pay::livewire.components.pay-methods');
     }
 }

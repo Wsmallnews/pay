@@ -2,16 +2,14 @@
 
 namespace Wsmallnews\Pay\Events;
 
-use Wsmallnews\Pay\Models\PayRecord;
+use Wsmallnews\Pay\Data\RefundApplied;
 use Wsmallnews\Pay\Models\Refund;
 
-/**
- * 退款成功。
- */
+/** A refund succeeded and was applied to its payable. */
 class RefundSucceeded
 {
     public function __construct(
         public readonly Refund $refund,
-        public readonly PayRecord $payRecord,
+        public readonly RefundApplied $state,
     ) {}
 }

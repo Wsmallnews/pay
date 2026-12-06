@@ -2,16 +2,17 @@
 
 namespace Wsmallnews\Pay\Events;
 
-use Wsmallnews\Pay\Contracts\PayableInterface;
+use Wsmallnews\Pay\Contracts\Payable;
 use Wsmallnews\Pay\Models\PayRecord;
 
 /**
- * 支付成功（支付单被标记已支付后触发；业务方监听做发货/跳转等后续动作）。
+ * One payment record was marked paid and applied to its payable.
+ * Several records may pay one payable, so this is not "the order is paid": the payable announces that itself.
  */
 class PaySucceeded
 {
     public function __construct(
-        public readonly PayRecord $payRecord,
-        public readonly PayableInterface $payable,
+        public readonly PayRecord $record,
+        public readonly Payable $payable,
     ) {}
 }

@@ -2,35 +2,44 @@
 
 namespace Wsmallnews\Pay\Enums;
 
+use BackedEnum;
 use Filament\Support\Contracts\HasColor;
+use Filament\Support\Contracts\HasIcon;
 use Filament\Support\Contracts\HasLabel;
+use Filament\Support\Icons\Heroicon;
 use Wsmallnews\Support\Enums\Traits\EnumHelper;
 
-enum RefundStatus: string implements HasColor, HasLabel
+/** Lifecycle of one refund. */
+enum RefundStatus: string implements HasColor, HasIcon, HasLabel
 {
     use EnumHelper;
 
-    case Ing = 'ing';
+    case Processing = 'processing';
 
-    case Completed = 'completed';
+    case Succeeded = 'succeeded';
 
-    case Fail = 'fail';
+    case Failed = 'failed';
 
     public function getLabel(): ?string
     {
-        return match ($this) {
-            self::Ing => __('sn-pay::pay.refund_status.ing'),
-            self::Completed => __('sn-pay::pay.refund_status.completed'),
-            self::Fail => __('sn-pay::pay.refund_status.fail'),
-        };
+        return __('sn-pay::pay.refund_status.' . $this->value);
     }
 
     public function getColor(): string | array | null
     {
         return match ($this) {
-            self::Ing => 'gray',
-            self::Completed => 'success',
-            self::Fail => 'danger',
+            self::Processing => 'warning',
+            self::Succeeded => 'success',
+            self::Failed => 'danger',
+        };
+    }
+
+    public function getIcon(): string | BackedEnum | null
+    {
+        return match ($this) {
+            self::Processing => Heroicon::OutlinedClock,
+            self::Succeeded => Heroicon::OutlinedCheckCircle,
+            self::Failed => Heroicon::OutlinedXCircle,
         };
     }
 }

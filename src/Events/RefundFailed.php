@@ -4,9 +4,7 @@ namespace Wsmallnews\Pay\Events;
 
 use Wsmallnews\Pay\Models\Refund;
 
-/**
- * 退款失败。
- */
+/** A refund failed; the amount it reserved is refundable again. */
 class RefundFailed
 {
     public function __construct(

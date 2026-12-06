@@ -1,25 +1,13 @@
 <?php
 
-declare(strict_types=1);
-
 namespace Wsmallnews\Pay\Support;
 
-use Wsmallnews\Pay\Contracts\PayConfigInterface;
-use Wsmallnews\Pay\Enums\PayChannel;
-use Wsmallnews\Pay\Enums\PayMethod;
 use Wsmallnews\Pay\Exceptions\PayException;
 
-/**
- * Utility class for Pay package configuration and helpers.
- */
+/** Pay package configuration and model lookups. */
 class Utils
 {
-    /**
-     * Get configuration value.
-     *
-     * @param  string|null  $name  Configuration key (dot notation)
-     * @param  mixed  $default  Default value if not found
-     */
+    /** @param  string|null  $name  Configuration key (dot notation) */
     public static function getConfig(?string $name = null, mixed $default = null): mixed
     {
         $config = config('sn-pay');
@@ -27,12 +15,9 @@ class Utils
         return $name ? (data_get($config, $name) ?? $default) : $config;
     }
 
-
     /**
-     * Get model class by name.
-     *
-     * @param  string  $name  Model name (e.g., 'pay_record', 'refund')
-     * @param  bool  $shouldException  Whether to throw exception if not found
+     * @param  string  $name  Model name (e.g. 'pay_record', 'refund')
+     * @param  bool  $shouldException  Whether to throw when the name is not configured
      *
      * @throws PayException
      */
@@ -41,76 +26,25 @@ class Utils
         $model = self::getConfig('models')[$name] ?? null;
 
         if (blank($model) && $shouldException) {
-            throw new PayException("Model {$name} not found.");
+            throw new PayException("Model [{$name}] is not configured in sn-pay.models.");
         }
 
         return $model;
     }
 
-    /**
-     * Get PayRecord model class.
-     */
     public static function getPayRecordModel(): string
     {
-        return self::getModel('pay_record');
+        return (string) self::getModel('pay_record');
     }
 
-    /**
-     * Get Refund model class.
-     */
     public static function getRefundModel(): string
     {
-        return self::getModel('refund');
+        return (string) self::getModel('refund');
     }
 
-    /**
-     * Get file directory path with optional type and date.
-     *
-     * @param  string|null  $type  Directory type
-     */
+    /** @param  string|null  $type  Directory type */
     public static function getFileDirectory(?string $type = null): string
     {
-        return self::getConfig('file_directory', 'sn/pay/') . ($type ? $type . '/' : '') . date('Ymd');
-    }
-
-    /**
-     * 可用的支付方式清单（enabled 渠道的 methods 白名单，收银台展示用）。
-     *
-     * @return array<int, array{channel: string, method: string, label: string, icon: mixed, method_label: string}>
-     */
-    public static function getAvailableMethods(): array
-    {
-        $configSource = app()->bound(PayConfigInterface::class)
-            ? app(PayConfigInterface::class)
-            : app(ConfigPayConfig::class);
-
-        $methods = [];
-
-        foreach (self::getConfig('channels', []) as $channel => $channelConfig) {
-            if (! is_array($channelConfig) || ($channelConfig['enabled'] ?? false) !== true) {
-                continue;
-            }
-
-            // 配置源可否决渠道可用性（如 money 通道未绑定 WalletOperator）
-            if (! $configSource->supports($channel)) {
-                continue;
-            }
-
-            $channelEnum = PayChannel::tryFrom($channel);
-
-            foreach ((array) ($channelConfig['methods'] ?? []) as $method) {
-                $methodEnum = PayMethod::tryFrom($method);
-
-                $methods[] = [
-                    'channel' => $channel,
-                    'method' => $method,
-                    'label' => $channelEnum?->getLabel() ?? $channel,
-                    'icon' => $channelEnum?->getIcon(),
-                    'method_label' => $methodEnum?->getLabel() ?? $method,
-                ];
-            }
-        }
-
-        return $methods;
+        return (string) self::getConfig('file_directory', 'sn/pay/') . ($type ? $type . '/' : '') . date('Ymd');
     }
 }

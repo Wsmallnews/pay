@@ -4,17 +4,15 @@ namespace Wsmallnews\Pay\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Wsmallnews\Pay\Services\NotifyHandler;
 
-/**
- * 支付统一回调控制器（薄控制器：验签/幂等/状态流转全部在 PayOperator 内完成）。
- */
+/** The one URL channels report to; verifying, matching and settling all live in NotifyHandler. */
 class PayController
 {
-    /**
-     * 统一回调入口：POST /pay/notify/{channel}/{method}
-     */
-    public function notify(Request $request, string $channel, string $method): Response
+    public function __construct(protected NotifyHandler $notifications) {}
+
+    public function notify(Request $request, string $channel, string $account): Response
     {
-        return app('sn-pay')->channel($channel, $method)->notify($request);
+        return $this->notifications->handle($request, $channel, $account);
     }
 }

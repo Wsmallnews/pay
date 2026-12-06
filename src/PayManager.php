@@ -2,192 +2,122 @@
 
 namespace Wsmallnews\Pay;
 
+use BackedEnum;
 use Closure;
 use Illuminate\Contracts\Foundation\Application;
-use Wsmallnews\Pay\Adapters\AlipayAdapter;
-use Wsmallnews\Pay\Adapters\MoneyAdapter;
-use Wsmallnews\Pay\Adapters\WechatAdapter;
-use Wsmallnews\Pay\Contracts\AdapterInterface;
-use Wsmallnews\Pay\Contracts\PayableInterface;
-use Wsmallnews\Pay\Contracts\PayConfigInterface;
-use Wsmallnews\Pay\Exceptions\PayException;
-use Wsmallnews\Pay\Support\ConfigPayConfig;
+use Illuminate\Support\Collection;
+use Money\Money;
+use Wsmallnews\Pay\Contracts\Channel;
+use Wsmallnews\Pay\Contracts\Payable;
+use Wsmallnews\Pay\Contracts\PayConfigProvider;
+use Wsmallnews\Pay\Models\PayRecord;
+use Wsmallnews\Pay\Services\ChannelRegistry;
+use Wsmallnews\Pay\Services\CheckoutRequest;
+use Wsmallnews\Pay\Services\Ledger;
+use Wsmallnews\Pay\Services\PaymentSync;
+use Wsmallnews\Pay\Services\RefundRequest;
 use Wsmallnews\Support\Contracts\HasSnIdentifiable;
 
 /**
- * 支付管理器（容器单例 sn-pay）。
- *
- * 用法：
- *   app('sn-pay')->payer($member)->payable($order)->channel('wechat', 'h5')->pay(null, ['openid' => ...]);
- *
- * 扩展点：
- *   - PayManager::extend('huifu', HuifuAdapter::class / Closure)：注册自定义渠道（聚合平台、境外渠道等）
- *   - PayManager::config($payConfig)：临时替换配置源；容器绑定 PayConfigInterface 可全局替换（如数据库配置源）
+ * The entry point of pay, behind the Pay facade. It keeps nothing of a call: the checkout and
+ * refund objects are made for one call each, so the manager itself can be a singleton.
  */
 class PayManager
 {
+    public function __construct(
+        protected Application $app,
+        protected ChannelRegistry $channels,
+    ) {}
+
+    /** Teach pay a channel that yansongda does not carry; a built-in code can be replaced this way. */
+    public function extend(string $channel, Closure | string $creator): void
+    {
+        $this->channels->extend($channel, $creator);
+    }
+
+    public function channel(string $channel): Channel
+    {
+        return $this->channels->get($channel);
+    }
+
+    /** Channels switched on and runnable right now, keyed by code. */
+    public function channels(): Collection
+    {
+        return $this->channels->all()
+            ->filter(fn (Channel $channel) => $this->config()->enabled($channel->getChannel()));
+    }
+
     /**
-     * The application instance.
+     * Payment methods the payer may choose for the document. A method the channel cannot run is
+     * left out; one the payer cannot use right now stays in, with the reason.
      *
-     * @var Application
+     * @return array<int, array{value: string, channel: string, method: string, label: string, method_label: string|null, icon: BackedEnum|null, color: string, unavailable: string|null}>
      */
-    protected $app;
-
-    protected ?PayableInterface $payable = null;
-
-    protected ?HasSnIdentifiable $payer = null;
-
-    /**
-     * 调用方临时注入的配置源
-     */
-    protected ?PayConfigInterface $payConfig = null;
-
-    /**
-     * 已解析的渠道操作器实例
-     *
-     * @var array<string, PayOperator>
-     */
-    protected array $operators = [];
-
-    /**
-     * 注册的自定义渠道创建器
-     *
-     * @var array<string, Closure|string>
-     */
-    protected array $customCreators = [];
-
-    public function __construct($app)
+    public function options(Payable $payable, ?HasSnIdentifiable $payer = null): array
     {
-        $this->app = $app;
+        $amount = $this->app->make(Ledger::class)->remaining($payable);
+
+        return $this->channels()->flatMap(function (Channel $channel) use ($payer, $amount): array {
+            $allowed = $this->config()->methods($channel->getChannel());
+
+            $methods = $allowed === []
+                ? $channel->getMethods()
+                : array_values(array_intersect($channel->getMethods(), $allowed));
+
+            $methods = array_filter($methods, fn (string $method) => $channel->supports($amount, $method));
+
+            return array_map(fn (string $method) => [
+                'value' => $channel->getChannel() . ':' . $method,
+                'channel' => $channel->getChannel(),
+                'method' => $method,
+                'label' => $channel->getLabel(),
+                'method_label' => $channel->getMethodLabel($method),
+                'icon' => $channel->getIcon(),
+                'color' => $channel->getColor(),
+                'unavailable' => $channel->unavailableReason($payer, $amount, $method),
+            ], $methods);
+        })->values()->all();
     }
 
-    // ============================== 上下文 ==============================
-
-    public function payer(HasSnIdentifiable $payer): static
+    /** Start a payment attempt; the rest of the call is chosen on the returned object. */
+    public function checkout(Payable $payable, ?HasSnIdentifiable $payer = null): CheckoutRequest
     {
-        $this->payer = $payer;
-
-        return $this;
+        return $this->app->make(CheckoutRequest::class, ['payable' => $payable, 'payer' => $payer]);
     }
 
-    public function getPayer(): ?HasSnIdentifiable
+    /** Give money back on a document, or on one of its records; the rest is chosen on the returned object. */
+    public function refund(Payable | PayRecord $document): RefundRequest
     {
-        return $this->payer;
+        return $this->app->make(RefundRequest::class, ['document' => $document]);
     }
 
-    public function payable(PayableInterface $payable): static
+    /** Collected by the payments applied to the document. */
+    public function received(Payable $payable): Money
     {
-        $this->payable = $payable;
-
-        return $this;
+        return $this->app->make(Ledger::class)->received($payable);
     }
 
-    public function getPayable(): ?PayableInterface
+    /** What can still be returned on the document. */
+    public function refundable(Payable $payable): Money
     {
-        return $this->payable;
+        return $this->app->make(Ledger::class)->refundable($payable);
     }
 
-    /**
-     * 临时替换支付配置源（仅影响当前请求）
-     */
-    public function config(PayConfigInterface $payConfig): static
+    /** What the document still waits for. */
+    public function remaining(Payable $payable): Money
     {
-        $this->payConfig = $payConfig;
-
-        return $this;
+        return $this->app->make(Ledger::class)->remaining($payable);
     }
 
-    /**
-     * 配置源解析：调用方注入 → 容器绑定 → 默认读 sn-pay.php
-     */
-    public function getConfig(): PayConfigInterface
+    /** Ask the channels about what is still open: everything stale, or one document's. */
+    public function sync(?Payable $payable = null): void
     {
-        if ($this->payConfig) {
-            return $this->payConfig;
-        }
-
-        if ($this->app->bound(PayConfigInterface::class)) {
-            return $this->app->make(PayConfigInterface::class);
-        }
-
-        return $this->app->make(ConfigPayConfig::class);
+        $this->app->make(PaymentSync::class)->run($payable);
     }
 
-    // ============================== 渠道 ==============================
-
-    /**
-     * 获取渠道操作器（channel + method 定位，如 channel('wechat', 'h5')）
-     */
-    public function channel(string $channel, ?string $method = null): PayOperator
+    /** Switches and credentials; resolved on every call, never kept. */
+    public function config(): PayConfigProvider
     {
-        if ($channel === '') {
-            throw new PayException('Pay channel is required.');
-        }
-
-        $key = $channel . ':' . ($method ?? '');
-
-        if (! isset($this->operators[$key])) {
-            $this->operators[$key] = new PayOperator($this, $this->resolveAdapter($channel), $method);
-        }
-
-        return $this->operators[$key];
-    }
-
-    /**
-     * 注册自定义渠道（对齐 Laravel cache/queue driver 的 extend 惯例）
-     *
-     * @param  Closure|string  $adapter  适配器类名或创建闭包 fn (PayManager $manager, ?string $method) => AdapterInterface
-     */
-    public static function extend(string $channel, Closure | string $adapter): void
-    {
-        app('sn-pay')->customCreators[$channel] = $adapter;
-    }
-
-    /**
-     * 注册自定义渠道（实例方法形态，供服务提供者链式调用）
-     */
-    public function addChannel(string $channel, Closure | string $adapter): static
-    {
-        $this->customCreators[$channel] = $adapter;
-
-        return $this;
-    }
-
-    protected function resolveAdapter(string $channel): AdapterInterface
-    {
-        if (isset($this->customCreators[$channel])) {
-            $creator = $this->customCreators[$channel];
-
-            if ($creator instanceof Closure) {
-                return $creator($this, null);
-            }
-
-            return $this->app->make($creator, ['payManager' => $this]);
-        }
-
-        $driverMethod = 'create' . ucfirst($channel) . 'Adapter';
-
-        if (! method_exists($this, $driverMethod)) {
-            throw new PayException("Unsupported pay channel [{$channel}], register it via PayManager::extend() first.");
-        }
-
-        return $this->{$driverMethod}();
-    }
-
-    // ============================== 内置渠道适配器 ==============================
-
-    protected function createWechatAdapter(): AdapterInterface
-    {
-        return new WechatAdapter($this);
-    }
-
-    protected function createAlipayAdapter(): AdapterInterface
-    {
-        return new AlipayAdapter($this);
-    }
-
-    protected function createMoneyAdapter(): AdapterInterface
-    {
-        return new MoneyAdapter($this);
+        return $this->app->make(PayConfigProvider::class);
     }
 }

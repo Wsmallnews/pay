@@ -5,16 +5,30 @@ namespace Wsmallnews\Pay;
 use Filament\Support\Assets\Asset;
 use Filament\Support\Facades\FilamentAsset;
 use Filament\Support\Facades\FilamentIcon;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Facades\Event;
 use Livewire\Livewire;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 use Wsmallnews\Pay\Commands\PayInstallCommand;
-use Wsmallnews\Pay\Livewire\Components\PayMethods;
+use Wsmallnews\Pay\Commands\PaySyncCommand;
+use Wsmallnews\Pay\Contracts\PayConfigProvider;
+use Wsmallnews\Pay\Events\PayStranded;
+use Wsmallnews\Pay\Listeners\RefundStrandedPayment;
+use Wsmallnews\Pay\Services\ChannelRegistry;
+use Wsmallnews\Pay\Services\Ledger;
+use Wsmallnews\Pay\Services\NotifyHandler;
+use Wsmallnews\Pay\Services\PaymentSettler;
+use Wsmallnews\Pay\Services\PaymentSync;
+use Wsmallnews\Pay\Services\RefundSettler;
+use Wsmallnews\Pay\Support\ConfigPayConfigProvider;
 use Wsmallnews\Pay\Support\Utils;
+use Wsmallnews\Pay\Support\YansongdaSdk;
 use Wsmallnews\Support\Features\Modules\Module;
 use Wsmallnews\Support\Features\Modules\ModuleRegistry;
+use Wsmallnews\Support\Helpers\ScheduleHelper;
 
 class PayServiceProvider extends PackageServiceProvider
 {
@@ -63,19 +77,30 @@ class PayServiceProvider extends PackageServiceProvider
             plugin: null,
         ));
 
-        // 支付管理器（容器单例，app('sn-pay')）
-        $this->app->singleton('sn-pay', function ($app) {
-            return new PayManager($app);
-        });
+        // Stateless: none of them keeps anything of a call, so one instance serves every request.
+        $this->app->singleton(PayManager::class);
+        $this->app->singleton(ChannelRegistry::class);
+        $this->app->singleton(Ledger::class);
+        $this->app->singleton(PaymentSettler::class);
+        $this->app->singleton(RefundSettler::class);
+        $this->app->singleton(NotifyHandler::class);
+        $this->app->singleton(PaymentSync::class);
+        $this->app->singleton(YansongdaSdk::class);
+
+        $this->app->bind(PayConfigProvider::class, ConfigPayConfigProvider::class);
     }
 
     public function packageBooted(): void
     {
-        // 注册模型别名
+        YansongdaSdk::boot();
+
         Relation::enforceMorphMap([
             'sn_pay_record' => Utils::getPayRecordModel(),
             'sn_pay_refund' => Utils::getRefundModel(),
         ]);
+
+        // Money that arrived on a document which could not take it goes back by itself.
+        Event::listen(PayStranded::class, RefundStrandedPayment::class);
 
         // Asset Registration
         FilamentAsset::register(
@@ -105,8 +130,19 @@ class PayServiceProvider extends PackageServiceProvider
             classNamespace: 'Wsmallnews\\Pay\\Livewire'
         );
 
-        // 兼容旧别名（shop 等调用方的历史引用）
-        Livewire::component('sn-pay-methods', PayMethods::class);
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            if (! config('sn-pay.sync.schedule', true)) {
+                return;
+            }
+
+            $task = $schedule->command('sn-pay:sync');
+
+            ScheduleHelper::configure($task, [
+                'frequency' => config('sn-pay.sync.frequency', 'everyMinute'),
+                'without_overlapping' => true,
+                'overlapping_expire_minutes' => 10,
+            ]);
+        });
     }
 
     protected function getAssetPackageName(): ?string
@@ -129,6 +165,7 @@ class PayServiceProvider extends PackageServiceProvider
     {
         return [
             PayInstallCommand::class,
+            PaySyncCommand::class,
         ];
     }
 
